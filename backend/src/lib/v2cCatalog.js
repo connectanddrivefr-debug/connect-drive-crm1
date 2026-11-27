@@ -88,6 +88,13 @@ const BASE_CODE_EANS = {
   "TRYPRO32-3-OL5": "3770038367068",
   "TRYPRO32-3-OL10": "3770038367181",
 };
+// Tous les codes de base sont aussi des codes référence connus: une réception
+// (BL ou étiquette) d'un modèle jamais vu avec son QR code reçoit quand même
+// sa référence (ex. TRYPRO32-1-OL5-F, TRY32-1-OL10-F étaient restées vides).
+for (const [base, ean] of Object.entries(BASE_CODE_EANS)) {
+  if (!V2C_REF_CODES[ean]) V2C_REF_CODES[ean] = `${base}-F`;
+}
+
 function eanForRefCode(code) {
   const m = String(code || "").toUpperCase().match(/^(TRY(?:PRO)?32-[13]-(?:SO|OL5|OL10))-F$/);
   return m ? BASE_CODE_EANS[m[1]] || null : null;
@@ -131,8 +138,9 @@ async function syncCatalog(prisma) {
   for (const c of stale) {
     const ean = c.ean || codeToEan.get(c.reference) || (byCode.get(c.reference) || {}).ean;
     const label = labels.get(ean);
-    if (ean && label && (c.ean !== ean || c.model !== label)) {
-      await prisma.charger.update({ where: { id: c.id }, data: { ean, model: label } });
+    const code = !c.reference && ean ? V2C_REF_CODES[ean] || null : null; // référence manquante
+    if (ean && label && (c.ean !== ean || c.model !== label || code)) {
+      await prisma.charger.update({ where: { id: c.id }, data: { ean, model: label, ...(code ? { reference: code } : {}) } });
     }
   }
   await repairQrSerials(prisma);

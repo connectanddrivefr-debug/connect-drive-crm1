@@ -16,7 +16,8 @@
 //   KRAAFT_WORKSPACE_ID    optionnel (sinon: premier espace de la clé)
 //   KRAAFT_OWNER_USER_ID   optionnel: ID Kraaft de Julien, ajouté à chaque conversation
 const prisma = require("../lib/prisma");
-const { normalizeSerial, refCodeFromLabel } = require("../lib/serial");
+const { normalizeSerial, refCodeFromLabel, isLikelySerial } = require("../lib/serial");
+const { findChargerBySerial } = require("../lib/chargerLookup");
 const { ensureRef, cleanEan } = require("../lib/productRefs");
 const { ensureCatalog } = require("../lib/v2cCatalog");
 
@@ -159,13 +160,24 @@ async function decodeImage(buf) {
     return read(buf);
   }
   const found = new Set();
-  const complete = () => [...found].some((t) => t.includes(";")) || ([...found].some((t) => !/^\d{8,14}$/.test(t)) && [...found].some((t) => /^\d{8,14}$/.test(t)) && found.size >= 3);
+  // On ne s'arrête que quand un vrai numéro de série a été lu (QR code V2C
+  // "S/N;RÉF" ou code alphanumérique). Avant, un code-barres produit + un code
+  // GS1 "(01)…" d'un disjoncteur suffisaient à arrêter la lecture: le QR code
+  // du numéro de série n'était jamais relu en plus grand.
+  const complete = () => [...found].some((t) => t.includes(";") || isLikelySerial(normalizeSerial(t)));
   try {
     const meta = await sharp(buf).metadata();
-    for (const scale of [1, 1.6]) {
-      const width = Math.round((meta.width || 1200) * scale);
-      const png = await sharp(buf).rotate().resize({ width }).grayscale().png().toBuffer();
-      (await read(png)).forEach((t) => found.add(t));
+    const passes = [
+      { scale: 1 },
+      { scale: 1.6 },
+      { scale: 2.4 },
+      { scale: 1.6, boost: true }, // contraste renforcé (étiquette mal éclairée / reflets)
+    ];
+    for (const { scale, boost } of passes) {
+      const width = Math.min(5000, Math.round((meta.width || 1200) * scale));
+      let img = sharp(buf).rotate().resize({ width }).grayscale();
+      if (boost) img = img.normalise().sharpen();
+      (await read(await img.png().toBuffer())).forEach((t) => found.add(t));
       if (complete()) break;
     }
   } catch (e) {
@@ -216,12 +228,16 @@ async function handleCodes({ codes, event, lead }) {
   const photoCode = codes.map(refCodeFromLabel).find(Boolean) || null;
   for (const raw of codes) {
     const code = normalizeSerial(raw);
-    if (!code || seen.has(code) || /^\d{8,14}$/.test(code)) continue; // ignore EAN produit
+    // Seul le numéro de série compte: EAN produit, codes GS1 "(01)…" du
+    // matériel électrique, URL… sont ignorés (ils n'apparaissent plus dans
+    // "À vérifier").
+    if (!code || seen.has(code) || !isLikelySerial(code)) continue;
     seen.add(code);
     const already = await prisma.kraaftScan.findUnique({ where: { messageId_code: { messageId: event.messageId, code } } });
     if (already) continue;
 
-    const charger = await prisma.charger.findUnique({ where: { serialNumber: code } });
+    // Numéro exact, sinon lecture approchée (O/0, I/1…) si une seule borne colle
+    const { charger, fuzzy } = await findChargerBySerial(prisma, code);
     const sender = event.senderId
       ? await prisma.technician.findFirst({ where: { kraaftUserId: event.senderId } })
       : null;
@@ -235,6 +251,7 @@ async function handleCodes({ codes, event, lead }) {
         note = "Borne déjà enregistrée comme installée chez un autre client";
       } else {
         status = "RATTACHEE";
+        if (fuzzy) note = `Lu « ${code} » sur la photo, rattaché à ${charger.serialNumber} (lecture approchée)`;
         await ensureCatalog(prisma);
         const codeRef = photoCode ? await prisma.productRef.findUnique({ where: { reference: photoCode } }) : null;
         const knownEanRef = photoEan ? await prisma.productRef.findUnique({ where: { ean: photoEan } }) : null;
@@ -275,6 +292,8 @@ async function handleCodes({ codes, event, lead }) {
                 notes: "Photo du numéro de série postée dans la conversation Kraaft du chantier",
               },
             }),
+            // Le client passe en "Installé" sur sa fiche
+            prisma.lead.update({ where: { id: lead.id }, data: { installationStatus: "INSTALLEE" } }),
           ]);
           matched++;
         }
@@ -441,7 +460,7 @@ async function backfillScan({ budgetMs = 8000 } = {}) {
         (c) => c && !/^\d{8,14}$/.test(c)
       );
       // Codes GS1 "(01)…" (matériel électrique) et mots isolés: pas des bornes
-      const realSerials = serials.filter((c) => !c.startsWith("("));
+      const realSerials = serials.filter(isLikelySerial);
       if (!realSerials.length) continue;
       const roomName = await getRoomName(ws, ev.roomId);
       for (const code of realSerials) {

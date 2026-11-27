@@ -35,7 +35,14 @@ const PHOTOS_STATUS_LABELS = {
 const INSTALLATION_STATUS_LABELS = {
   NON_PROGRAMMEE: "Aucune installation en cours",
   PROGRAMMEE: "Programmée",
+  INSTALLEE: "Client installé",
 };
+
+function todayLocal() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 // "2026-09-20T14:30:00.000Z" -> "2026-09-20T14:30" (format attendu par <input type="datetime-local">)
 function toDatetimeLocal(isoString) {
@@ -123,6 +130,11 @@ export default function ContactDetailPage() {
   const [paymentLoading, setPaymentLoading] = useState(null); // "deposit" | "balance" | null
   const [technicians, setTechnicians] = useState([]);
   const [techSaving, setTechSaving] = useState(false);
+  // Section "Client installé": n° de série de la borne posée
+  const [installSerial, setInstallSerial] = useState("");
+  const [installDay, setInstallDay] = useState(todayLocal());
+  const [installMsg, setInstallMsg] = useState(null); // { type: "ok" | "error", text }
+  const [installSaving, setInstallSaving] = useState(false);
 
   async function load() {
     const data = await api.getLead(id);
@@ -193,6 +205,38 @@ export default function ContactDetailPage() {
     } finally {
       setTechSaving(false);
     }
+  }
+
+  async function submitInstalled(e, confirmFuzzy = false, serialOverride = null) {
+    if (e) e.preventDefault();
+    const serialNumber = (serialOverride || installSerial).trim();
+    if (!serialNumber) return;
+    setInstallSaving(true);
+    setInstallMsg(null);
+    try {
+      const r = await api.markLeadInstalled(id, {
+        serialNumber,
+        installedAt: installDay ? new Date(`${installDay}T12:00:00`).toISOString() : null,
+        confirmFuzzy,
+      });
+      setInstallSerial("");
+      setInstallMsg({ type: "ok", text: `Borne ${r.serialNumber} rattachée — client installé` });
+      await load();
+    } catch (err) {
+      // Numéro proche d'une borne du stock (O/0, I/1…): on propose la correction
+      if (err.details && err.details.suggestion && !confirmFuzzy) {
+        if (window.confirm(err.message)) return submitInstalled(null, true, err.details.suggestion);
+      }
+      setInstallMsg({ type: "error", text: err.message });
+    } finally {
+      setInstallSaving(false);
+    }
+  }
+
+  async function detachCharger(c) {
+    if (!window.confirm(`Retirer la borne ${c.serialNumber} de cette fiche ? Elle repartira dans le stock.`)) return;
+    await api.detachLeadCharger(id, c.id);
+    load();
   }
 
   async function saveInstallationDate(e) {
@@ -737,13 +781,40 @@ export default function ContactDetailPage() {
               </div>
             )}
 
+            {(lead.installationStatus === "PROGRAMMEE" || lead.installationStatus === "INSTALLEE") && (
+              <div className="info-field install-done">
+                <span className="info-label">Client installé — n° de série de la borne</span>
+                <form onSubmit={submitInstalled} className="inline-form">
+                  <input
+                    className="mono"
+                    placeholder="N° de série (ex. TVA1Z6)"
+                    value={installSerial}
+                    onChange={(e) => setInstallSerial(e.target.value.toUpperCase())}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <input type="date" value={installDay} onChange={(e) => setInstallDay(e.target.value)} />
+                  <button type="submit" className="btn-primary" disabled={installSaving || !installSerial.trim()}>
+                    {installSaving ? "…" : "Client installé"}
+                  </button>
+                </form>
+                {installMsg && <span className={installMsg.type === "ok" ? "kraaft-ok" : "error"}>{installMsg.text}</span>}
+                <span className="muted">La borne passe « installée » dans le stock. La photo Kraaft du n° de série fait la même chose automatiquement.</span>
+              </div>
+            )}
+
             {lead.chargers && lead.chargers.length > 0 && (
               <div className="info-field">
                 <span className="info-label">Borne(s) installée(s)</span>
                 {lead.chargers.map((c) => (
                   <span key={c.id} className="info-value">
                     <span className="mono">{c.serialNumber}</span> — {c.model}
+                    {c.reference && <span className="muted"> ({c.reference})</span>}
                     {c.installedAt && <span className="muted"> · {new Date(c.installedAt).toLocaleDateString("fr-FR")}</span>}
+                    {" "}
+                    <button type="button" className="btn-ghost btn-small" onClick={() => detachCharger(c)} title="Erreur de saisie : retirer cette borne de la fiche">
+                      Retirer
+                    </button>
                   </span>
                 ))}
               </div>

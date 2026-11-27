@@ -705,3 +705,7 @@ main:has(.kanban-page) { max-width: none; padding-left: 20px; padding-right: 20p
 .reminder-column { border: 0; border-radius: 18px; }
 .reminder-card { border: 0; border-radius: 14px; box-shadow: var(--shadow-sm); }
 @media (max-width: 760px) { .contact-grid { grid-template-columns: 1fr; } }
+
+/* Fiche client — section "Client installé" */
+.btn-small { padding: 2px 8px; min-height: 0; font-size: 12px; border-radius: 8px; }
+.install-done .inline-form input.mono { min-width: 140px; letter-spacing: 0.04em; }

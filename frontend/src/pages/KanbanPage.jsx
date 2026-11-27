@@ -481,6 +481,7 @@ export default function KanbanPage() {
                         )}
                         {lead.photosStatus === "EN_ATTENTE" && <span className="badge badge-rappel">Photos</span>}
                         {lead.installationStatus === "PROGRAMMEE" && <span className="badge badge-rappel">Install. prog.</span>}
+                        {lead.installationStatus === "INSTALLEE" && <span className="badge badge-rappel">Installé</span>}
                         {lead.depositStatus === "PAYE" && <span className="badge badge-payment-paye">Acompte payé</span>}
                         {lead.balanceStatus === "PAYE" && <span className="badge badge-payment-paye">Solde payé</span>}
                       </div>

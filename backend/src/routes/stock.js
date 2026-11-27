@@ -9,6 +9,7 @@ const { normalizeSerial } = require("../lib/serial");
 const kraaft = require("../integrations/kraaft");
 const { ensureRef } = require("../lib/productRefs");
 const { ensureCatalog, eanForRefCode } = require("../lib/v2cCatalog");
+const { findChargerBySerial } = require("../lib/chargerLookup");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -198,11 +199,11 @@ router.get("/chargers", async (req, res) => {
 router.get("/lookup", async (req, res) => {
   const serial = normalizeSerial(req.query.serial);
   if (!serial) return res.status(400).json({ error: "Numéro de série manquant" });
-  const charger = await prisma.charger.findUnique({
-    where: { serialNumber: serial },
+  // Numéro exact, sinon lecture approchée (O/0, I/1…) si une seule borne colle
+  const { charger, fuzzy } = await findChargerBySerial(prisma, serial, {
     include: { technician: { select: techSelect }, lead: { select: leadSelect } },
   });
-  res.json({ serialNumber: serial, charger });
+  res.json({ serialNumber: serial, charger, fuzzy });
 });
 
 // GET /api/stock/chargers/:id — fiche borne + historique complet
@@ -248,6 +249,22 @@ router.patch("/chargers/:id", async (req, res) => {
     }
   }
   if ("notes" in req.body) data.notes = req.body.notes || null;
+  // Référence produit (code V2C ex. TRYPRO32-1-OL5-F, ou code-barres EAN):
+  // reprise du catalogue pour garder libellé / EAN / code cohérents.
+  if (req.body.reference || req.body.ean) {
+    const code = req.body.reference ? String(req.body.reference).trim().toUpperCase().replace(/\s+/g, "") : null;
+    const ean = req.body.ean ? String(req.body.ean).replace(/\D/g, "") : code ? eanForRefCode(code) : null;
+    const ref =
+      (ean && (await prisma.productRef.findUnique({ where: { ean } }))) ||
+      (code && (await prisma.productRef.findUnique({ where: { reference: code } }))) ||
+      null;
+    const next = { reference: code || (ref && ref.reference) || existing.reference, ean: (ref && ref.ean) || ean || existing.ean };
+    if (ref && ref.label) next.model = ref.label;
+    if (next.reference !== existing.reference || next.ean !== existing.ean || (next.model && next.model !== existing.model)) {
+      Object.assign(data, next);
+      changes.push(`référence: ${existing.reference || "—"} → ${next.reference || "—"}`);
+    }
+  }
 
   let movementType = changes.length ? "CORRECTION" : null;
   if (req.body.status === "RETOUR_SAV" && existing.status !== "RETOUR_SAV") {
@@ -412,6 +429,16 @@ router.post("/receptions", async (req, res) => {
   }, { timeout: 30000 });
 
   res.status(201).json({ reception, count: clean.length });
+});
+
+// PATCH /api/stock/receptions/:id { blNumber?, notes? } — n° de BL oublié à la réception
+router.patch("/receptions/:id", async (req, res) => {
+  const data = {};
+  if ("blNumber" in (req.body || {})) data.blNumber = req.body.blNumber ? String(req.body.blNumber).trim() : null;
+  if ("notes" in (req.body || {})) data.notes = req.body.notes || null;
+  const r = await prisma.stockReception.update({ where: { id: req.params.id }, data }).catch(() => null);
+  if (!r) return res.status(404).json({ error: "Réception introuvable" });
+  res.json(r);
 });
 
 router.get("/receptions/:id", async (req, res) => {

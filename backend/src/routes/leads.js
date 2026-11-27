@@ -8,6 +8,7 @@ const {
 const { sendMetaConversionEvent } = require("../integrations/metaConversions");
 const { createPaymentOrder } = require("../integrations/revolut");
 const { ensureRoomForLead } = require("../integrations/kraaft");
+const { findChargerBySerial } = require("../lib/chargerLookup");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -210,7 +211,7 @@ router.get("/:id", async (req, res) => {
       calls: { orderBy: { callAt: "desc" } },
       assignedTo: true,
       installTechnician: { select: { id: true, firstName: true, lastName: true } },
-      chargers: { select: { id: true, serialNumber: true, model: true, installedAt: true } },
+      chargers: { select: { id: true, serialNumber: true, model: true, reference: true, installedAt: true } },
     },
   });
   if (!lead) return res.status(404).json({ error: "Lead introuvable" });
@@ -384,6 +385,85 @@ router.patch("/:id", async (req, res) => {
   }
 
   res.json(lead);
+});
+
+// ---------------------------------------------------------------------------
+// Client installé: rattache la borne posée (par son numéro de série) à la
+// fiche. Complète / remplace la photo Kraaft quand elle n'a pas pu être lue.
+// ---------------------------------------------------------------------------
+// POST /api/leads/:id/installed { serialNumber, installedAt?, confirmFuzzy? }
+router.post("/:id/installed", async (req, res) => {
+  const lead = await prisma.lead.findUnique({ where: { id: req.params.id } });
+  if (!lead) return res.status(404).json({ error: "Lead introuvable" });
+  const { serialNumber, installedAt, confirmFuzzy } = req.body || {};
+  if (!serialNumber || !String(serialNumber).trim()) return res.status(400).json({ error: "Numéro de série requis" });
+
+  const { serial, charger, fuzzy, ambiguous } = await findChargerBySerial(prisma, serialNumber);
+  if (!charger) {
+    return res.status(404).json({
+      error: ambiguous
+        ? `Plusieurs bornes ressemblent à ${serial} (${ambiguous.join(", ")}) : tapez le numéro exact`
+        : `Aucune borne ${serial} dans le stock — vérifiez le numéro ou faites d'abord la réception`,
+    });
+  }
+  // Numéro proche mais pas identique: on demande confirmation avant de rattacher
+  if (fuzzy && !confirmFuzzy) {
+    return res.status(409).json({
+      error: `Le stock contient ${charger.serialNumber} (vous avez tapé ${serial}). Confirmer qu'il s'agit de cette borne ?`,
+      suggestion: charger.serialNumber,
+    });
+  }
+  if (charger.status === "INSTALLEE" && charger.leadId && charger.leadId !== lead.id) {
+    const other = await prisma.lead.findUnique({ where: { id: charger.leadId }, select: { firstName: true, lastName: true, company: true } });
+    const name = other ? [other.company, `${other.firstName || ""} ${other.lastName || ""}`.trim()].filter(Boolean).join(" – ") : "un autre client";
+    return res.status(409).json({ error: `La borne ${charger.serialNumber} est déjà enregistrée comme installée chez ${name}` });
+  }
+
+  const when = installedAt ? new Date(installedAt) : new Date();
+  const technicianId = lead.installTechnicianId || charger.technicianId || null;
+  await prisma.$transaction([
+    prisma.charger.update({
+      where: { id: charger.id },
+      data: { status: "INSTALLEE", leadId: lead.id, technicianId, installedAt: when },
+    }),
+    prisma.stockMovement.create({
+      data: {
+        chargerId: charger.id,
+        type: "INSTALLATION",
+        leadId: lead.id,
+        technicianId,
+        userId: req.user.id,
+        source: "CRM",
+        notes: "Client marqué installé depuis la fiche client",
+      },
+    }),
+    prisma.lead.update({ where: { id: lead.id }, data: { installationStatus: "INSTALLEE" } }),
+  ]);
+  res.json({ ok: true, serialNumber: charger.serialNumber, model: charger.model });
+});
+
+// DELETE /api/leads/:id/chargers/:chargerId — erreur de saisie: la borne
+// repart là où elle était (chez le technicien si connu, sinon en stock).
+router.delete("/:id/chargers/:chargerId", async (req, res) => {
+  const charger = await prisma.charger.findUnique({ where: { id: req.params.chargerId } });
+  if (!charger || charger.leadId !== req.params.id) return res.status(404).json({ error: "Borne introuvable sur cette fiche" });
+  const back = charger.technicianId ? "CHEZ_TECHNICIEN" : "EN_STOCK";
+  await prisma.$transaction(async (tx) => {
+    await tx.charger.update({ where: { id: charger.id }, data: { status: back, leadId: null, installedAt: null } });
+    await tx.stockMovement.create({
+      data: {
+        chargerId: charger.id,
+        type: "CORRECTION",
+        leadId: req.params.id,
+        userId: req.user.id,
+        source: "CRM",
+        notes: "Borne retirée de la fiche client (erreur de saisie)",
+      },
+    });
+    const left = await tx.charger.count({ where: { leadId: req.params.id, status: "INSTALLEE" } });
+    if (!left) await tx.lead.update({ where: { id: req.params.id }, data: { installationStatus: "PROGRAMMEE" } });
+  });
+  res.json({ ok: true });
 });
 
 // DELETE /api/leads/:id  (suppression définitive — réservée à l'admin)

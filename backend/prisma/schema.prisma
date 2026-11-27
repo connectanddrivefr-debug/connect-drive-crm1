@@ -90,6 +90,7 @@ enum PhotosStatus {
 enum InstallationStatus {
   NON_PROGRAMMEE
   PROGRAMMEE // planifiée — voir installationDate
+  INSTALLEE  // borne posée — S/N rattaché à la fiche (manuel ou photo Kraaft)
 }
 
 // ---------------------------------------------------------------------------
