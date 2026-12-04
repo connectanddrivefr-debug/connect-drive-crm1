@@ -438,7 +438,79 @@ async function sendInstallationReminderInternal(lead, assignedUser) {
   });
 }
 
+// --- Envoi du lien de paiement (acompte / solde) ---
+// Même structure que le mail « Votre lien de paiement est toujours disponible »
+// (bandeau Connect & Drive, bouton vert, lien en clair, pied de page gris).
+// Le lien Revolut est inséré tel quel (pas de redirection) pour éviter tout
+// souci au clic. Expéditeur = commercial assigné (ex: Angélique) s'il y en a un.
+function escapeHtml(str) {
+  return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function buildPaymentLinkEmail(kind, lead, assignedUser, amount, link) {
+  const isDeposit = kind === "deposit";
+  const montant = formatAmount(amount);
+  const civilite = lead.lastName
+    ? `${escapeHtml(lead.firstName || "")} ${escapeHtml(lead.lastName)}`.trim()
+    : escapeHtml(lead.firstName || "");
+  const phone = (assignedUser && PHONE_BY_EMAIL[assignedUser.email]) || PHONE_BY_EMAIL["connectanddrivefr@gmail.com"];
+  const contactEmail = assignedUser?.email || "contact@connectanddrive.fr";
+  const signataire = assignedUser ? `${escapeHtml(assignedUser.firstName)} – Connect &amp; Drive` : "L'équipe Connect &amp; Drive";
+  const safeLink = escapeHtml(link);
+
+  const subject = isDeposit
+    ? `Votre lien de paiement d'acompte${montant ? ` – ${montant} €` : ""} – Connect & Drive`
+    : `Votre lien de paiement du solde${montant ? ` – ${montant} €` : ""} – Connect & Drive`;
+
+  const intro = isDeposit
+    ? `<p>Merci pour votre confiance ! Pour confirmer votre rendez-vous d'installation, il vous reste à régler votre acompte${montant ? ` de <b>${montant} €</b>` : ""}.</p>
+       <p>Votre lien de paiement sécurisé est disponible ci-dessous :</p>`
+    : `<p>Votre installation de borne de recharge a bien été finalisée.</p>
+       <p>Le règlement du solde de votre installation${montant ? ` (<b>${montant} €</b>)` : ""} est en attente. Votre lien de paiement sécurisé est disponible ci-dessous :</p>`;
+
+  const buttonLabel = isDeposit ? "Régler mon acompte" : "Régler mon solde";
+  const outro = isDeposit
+    ? `<p>Le solde sera à régler le jour de l'installation, après mise en service.</p>`
+    : `<p>Si vous avez déjà effectué le règlement, merci de ne pas tenir compte de ce message.</p>`;
+
+  const html = `
+<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#222;font-size:14px;line-height:1.5">
+  <div style="background:#0b3d2e;color:#ffffff;padding:16px 20px;font-size:18px;font-weight:bold">Connect &amp; Drive</div>
+  <div style="padding:20px;border:1px solid #e5e5e5;border-top:none">
+    <p>Bonjour ${civilite},</p>
+    ${intro}
+    <p style="text-align:center;margin:24px 0"><a href="${safeLink}" style="background:#1db954;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block">${buttonLabel}</a></p>
+    <p style="font-size:12px;color:#666">Si le bouton ne fonctionne pas, copiez ce lien : ${safeLink}</p>
+    ${outro}
+    <p>Pour toute question, je reste à votre disposition au ${phone} ou en répondant simplement à cet email.</p>
+    <p>${isDeposit ? "À très bientôt pour votre installation ! ⚡" : "Merci pour votre confiance et bonne recharge ! ⚡"}</p>
+    <p>${signataire}</p>
+  </div>
+  <p style="font-size:11px;color:#999;text-align:center;padding:10px">${escapeHtml(contactEmail)} · www.connectanddrive.fr</p>
+</div>`;
+
+  return { subject, html };
+}
+
+async function sendPaymentLinkEmail(kind, lead, assignedUser = null, amount = null, link) {
+  if (!lead.email) throw new Error("Le client n'a pas d'adresse email");
+  if (!link) throw new Error("Aucun lien de paiement à envoyer");
+  const { subject, html } = buildPaymentLinkEmail(kind, lead, assignedUser, amount, link);
+  return sendEmail({
+    to: lead.email,
+    subject,
+    htmlContent: html,
+    leadId: lead.id,
+    type: "LIEN_PAIEMENT",
+    senderName: assignedUser ? `${assignedUser.firstName} - Connect & Drive` : undefined,
+    senderEmail: assignedUser?.email,
+    replyTo: assignedUser?.email,
+  });
+}
+
 module.exports = {
+  sendPaymentLinkEmail,
+  buildPaymentLinkEmail,
   sendLeadConfirmation,
   sendInternalNewLeadNotif,
   sendQuoteReminder,

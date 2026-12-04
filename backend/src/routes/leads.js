@@ -4,6 +4,7 @@ const { requireAuth, requireRole } = require("../middleware/auth");
 const {
   sendLeadConfirmation,
   sendInternalNewLeadNotif,
+  sendPaymentLinkEmail,
 } = require("../integrations/brevo");
 const { sendMetaConversionEvent } = require("../integrations/metaConversions");
 const { createPaymentOrder } = require("../integrations/revolut");
@@ -664,6 +665,35 @@ router.post("/:id/payments/deposit", async (req, res) => {
 // POST /api/leads/:id/payments/balance  { amount }
 router.post("/:id/payments/balance", async (req, res) => {
   await createLeadPaymentLink(req, res, "balance");
+});
+
+// POST /api/leads/:id/payments/:kind/send-email — envoie au client le lien
+// de paiement déjà généré (acompte ou solde), depuis l'adresse du commercial
+// assigné (ex: Angélique), avec la mise en page « lien de paiement ».
+router.post("/:id/payments/:kind/send-email", async (req, res) => {
+  const { kind } = req.params;
+  if (kind !== "deposit" && kind !== "balance") {
+    return res.status(400).json({ error: "Type de paiement invalide" });
+  }
+  const lead = await prisma.lead.findUnique({ where: { id: req.params.id }, include: { assignedTo: true } });
+  if (!lead) return res.status(404).json({ error: "Lead introuvable" });
+  if (!lead.email) return res.status(400).json({ error: "Ce client n'a pas d'adresse email" });
+
+  const isDeposit = kind === "deposit";
+  const link = isDeposit ? lead.depositPaymentLink : lead.balancePaymentLink;
+  const amount = isDeposit ? lead.depositAmount : lead.balanceAmount;
+  if (!link) return res.status(400).json({ error: "Générez d'abord le lien de paiement" });
+  if (!process.env.BREVO_API_KEY) {
+    return res.status(503).json({ error: "BREVO_API_KEY manquant — email non envoyé" });
+  }
+
+  try {
+    await sendPaymentLinkEmail(kind, lead, lead.assignedTo || null, amount, link);
+  } catch (err) {
+    console.error("[Brevo] échec envoi lien de paiement:", err.message);
+    return res.status(502).json({ error: `Échec de l'envoi de l'email : ${err.message}` });
+  }
+  res.json({ ok: true, to: lead.email });
 });
 
 module.exports = router;

@@ -406,6 +406,26 @@ export default function ContactDetailPage() {
     }
   }
 
+  // Envoie au client, par email, le lien de paiement déjà généré (acompte ou
+  // solde), depuis l'adresse du commercial assigné.
+  async function sendPaymentEmail(kind) {
+    const amount = kind === "deposit" ? lead.depositAmount : lead.balanceAmount;
+    const label = kind === "deposit" ? "d'acompte" : "du solde";
+    const montant = amount != null ? ` de ${Number(amount).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €` : "";
+    if (!lead.email) { alert("Ce client n'a pas d'adresse email."); return; }
+    if (!window.confirm(`Envoyer le lien de paiement ${label}${montant} à ${lead.email} ?`)) return;
+    setPaymentLoading(`${kind}-email`);
+    try {
+      await api.sendPaymentLinkEmail(id, kind);
+      await load();
+      alert(`Email envoyé à ${lead.email}`);
+    } catch (err) {
+      alert(`Erreur: ${err.message}`);
+    } finally {
+      setPaymentLoading(null);
+    }
+  }
+
   function copyLink(link) {
     if (link && navigator.clipboard) navigator.clipboard.writeText(link).catch(() => {});
   }
@@ -895,6 +915,15 @@ export default function ContactDetailPage() {
               <div className="payment-row-link">
                 <a href={lead.depositPaymentLink} target="_blank" rel="noreferrer">{lead.depositPaymentLink}</a>
                 <button type="button" className="btn-ghost" onClick={() => copyLink(lead.depositPaymentLink)}>Copier</button>
+                {lead.depositStatus !== "PAYE" && (
+                  <button
+                    type="button" className="btn-primary"
+                    disabled={paymentLoading === "deposit-email"}
+                    onClick={() => sendPaymentEmail("deposit")}
+                  >
+                    {paymentLoading === "deposit-email" ? "Envoi…" : "Envoyer par email"}
+                  </button>
+                )}
               </div>
             )}
             <div className="inline-form">
@@ -932,6 +961,15 @@ export default function ContactDetailPage() {
               <div className="payment-row-link">
                 <a href={lead.balancePaymentLink} target="_blank" rel="noreferrer">{lead.balancePaymentLink}</a>
                 <button type="button" className="btn-ghost" onClick={() => copyLink(lead.balancePaymentLink)}>Copier</button>
+                {lead.balanceStatus !== "PAYE" && (
+                  <button
+                    type="button" className="btn-primary"
+                    disabled={paymentLoading === "balance-email"}
+                    onClick={() => sendPaymentEmail("balance")}
+                  >
+                    {paymentLoading === "balance-email" ? "Envoi…" : "Envoyer par email"}
+                  </button>
+                )}
               </div>
             )}
             <div className="inline-form">
