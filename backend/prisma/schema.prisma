@@ -45,6 +45,7 @@ model User {
   calls         CallLog[]
   depositsSent  Lead[]  @relation("DepositSentBy")
   balancesSent  Lead[]  @relation("BalanceSentBy")
+  extrasSent    Lead[]  @relation("ExtraSentBy")
   stockReceptions StockReception[]
   stockMovements  StockMovement[]
 }
@@ -228,6 +229,19 @@ model Lead {
   balanceSentBy      User?         @relation("BalanceSentBy", fields: [balanceSentById], references: [id])
   balanceSentById    String?
   balancePaidAt      DateTime?
+
+  // --- Paiements: prestation complémentaire (après installation) ---
+  // Ex. mise à la terre, changement de tableau… La nature est saisie
+  // librement et reprise dans le lien Revolut et dans l'email au client.
+  extraLabel         String?
+  extraAmount        Decimal?      @db.Decimal(10, 2)
+  extraStatus        PaymentStatus @default(NON_ENVOYE)
+  extraOrderId       String?
+  extraPaymentLink   String?
+  extraSentAt        DateTime?
+  extraSentBy        User?         @relation("ExtraSentBy", fields: [extraSentById], references: [id])
+  extraSentById      String?
+  extraPaidAt        DateTime?
 
   // Phase 2: attribution automatique par zone (codePostal -> commercial)
   assignedTo    User?      @relation("AssignedCommercial", fields: [assignedToId], references: [id])

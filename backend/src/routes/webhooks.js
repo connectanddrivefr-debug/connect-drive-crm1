@@ -505,12 +505,16 @@ router.post("/revolut", async (req, res) => {
         else {
           const byBalance = await prisma.lead.findFirst({ where: { balanceOrderId: revolutOrderId } });
           if (byBalance) { leadId = byBalance.id; kind = "SOLDE"; }
+          else {
+            const byExtra = await prisma.lead.findFirst({ where: { extraOrderId: revolutOrderId } });
+            if (byExtra) { leadId = byExtra.id; kind = "EXTRA"; }
+          }
         }
       }
 
       // 2) Secours: référence interne "<leadId>-DEPOSIT" / "-SOLDE"
       if (!leadId && ref) {
-        const match = /^(.+)-(DEPOSIT|SOLDE)$/.exec(ref);
+        const match = /^(.+)-(DEPOSIT|SOLDE|EXTRA)$/.exec(ref);
         if (match) { leadId = match[1]; kind = match[2]; }
       }
 
@@ -520,6 +524,11 @@ router.post("/revolut", async (req, res) => {
         await prisma.lead.update({
           where: { id: leadId },
           data: { depositStatus: "PAYE", depositPaidAt: new Date() },
+        });
+      } else if (kind === "EXTRA") {
+        await prisma.lead.update({
+          where: { id: leadId },
+          data: { extraStatus: "PAYE", extraPaidAt: new Date() },
         });
       } else {
         await prisma.lead.update({

@@ -214,6 +214,9 @@ router.get("/:id", async (req, res) => {
       assignedTo: true,
       installTechnician: { select: { id: true, firstName: true, lastName: true } },
       chargers: { select: { id: true, serialNumber: true, model: true, reference: true, installedAt: true } },
+      depositSentBy: { select: { id: true, firstName: true } },
+      balanceSentBy: { select: { id: true, firstName: true } },
+      extraSentBy: { select: { id: true, firstName: true } },
     },
   });
   if (!lead) return res.status(404).json({ error: "Lead introuvable" });
@@ -601,26 +604,38 @@ router.post("/:id/calls", async (req, res) => {
 // Le rapprochement automatique du paiement se fait via le webhook Revolut
 // (voir routes/webhooks.js) grâce à la référence interne posée à la création
 // de l'Order — pas besoin de l'email du client.
+// Les 3 types de lien: acompte, solde, prestation complémentaire (extra).
+const PAYMENT_KINDS = {
+  deposit: { prefix: "deposit", ref: "DEPOSIT", label: "Acompte" },
+  balance: { prefix: "balance", ref: "SOLDE", label: "Solde" },
+  extra: { prefix: "extra", ref: "EXTRA", label: "Prestation complémentaire" },
+};
+
 async function createLeadPaymentLink(req, res, kind) {
+  const cfg = PAYMENT_KINDS[kind];
   const { amount } = req.body;
   const amountNum = Number(amount);
   if (!Number.isFinite(amountNum) || amountNum <= 0) {
     return res.status(400).json({ error: "Montant invalide" });
   }
+  const label = String(req.body.label || "").trim().slice(0, 120);
+  if (kind === "extra" && !label) {
+    return res.status(400).json({ error: "Précisez la nature de la prestation" });
+  }
 
   const lead = await prisma.lead.findUnique({ where: { id: req.params.id } });
   if (!lead) return res.status(404).json({ error: "Lead introuvable" });
 
-  const isDeposit = kind === "deposit";
-  const reference = `${lead.id}-${isDeposit ? "DEPOSIT" : "SOLDE"}`;
+  const reference = `${lead.id}-${cfg.ref}`;
   const clientName = `${lead.firstName || ""} ${lead.lastName || ""}`.trim() || undefined;
+  const nature = kind === "extra" ? label : cfg.label;
 
   let order;
   try {
     order = await createPaymentOrder({
       amount: amountNum,
       reference,
-      description: `Connect & Drive — ${isDeposit ? "Acompte" : "Solde"} — ${clientName || lead.email}`,
+      description: `Connect & Drive — ${nature} — ${clientName || lead.email}`,
       customerEmail: lead.email,
       customerName: clientName,
     });
@@ -629,30 +644,22 @@ async function createLeadPaymentLink(req, res, kind) {
     return res.status(502).json({ error: "Échec de la création du lien de paiement Revolut" });
   }
 
-  const data = isDeposit
-    ? {
-        depositAmount: amountNum,
-        depositStatus: "ENVOYE",
-        depositOrderId: order.orderId,
-        depositPaymentLink: order.checkoutUrl,
-        depositSentAt: new Date(),
-        depositSentById: req.user?.id,
-        depositPaidAt: null,
-      }
-    : {
-        balanceAmount: amountNum,
-        balanceStatus: "ENVOYE",
-        balanceOrderId: order.orderId,
-        balancePaymentLink: order.checkoutUrl,
-        balanceSentAt: new Date(),
-        balanceSentById: req.user?.id,
-        balancePaidAt: null,
-      };
+  const p = cfg.prefix;
+  const data = {
+    [`${p}Amount`]: amountNum,
+    [`${p}Status`]: "ENVOYE",
+    [`${p}OrderId`]: order.orderId,
+    [`${p}PaymentLink`]: order.checkoutUrl,
+    [`${p}SentAt`]: new Date(),
+    [`${p}SentById`]: req.user?.id,
+    [`${p}PaidAt`]: null,
+  };
+  if (kind === "extra") data.extraLabel = label;
 
   const updated = await prisma.lead.update({
     where: { id: lead.id },
     data,
-    include: { assignedTo: true, depositSentBy: true, balanceSentBy: true },
+    include: { assignedTo: true, depositSentBy: true, balanceSentBy: true, extraSentBy: true },
   });
 
   res.status(201).json(updated);
@@ -668,22 +675,28 @@ router.post("/:id/payments/balance", async (req, res) => {
   await createLeadPaymentLink(req, res, "balance");
 });
 
+// POST /api/leads/:id/payments/extra  { amount, label }
+// Prestation complémentaire après installation (mise à la terre, tableau…).
+router.post("/:id/payments/extra", async (req, res) => {
+  await createLeadPaymentLink(req, res, "extra");
+});
+
 // POST /api/leads/:id/payments/:kind/send-email — envoie au client le lien
 // de paiement déjà généré (acompte ou solde), toujours depuis
 // connectanddrivefr@gmail.com (pas Brevo : lien Revolut sans redirection),
 // commercial assigné en copie.
 router.post("/:id/payments/:kind/send-email", async (req, res) => {
   const { kind } = req.params;
-  if (kind !== "deposit" && kind !== "balance") {
+  if (!PAYMENT_KINDS[kind]) {
     return res.status(400).json({ error: "Type de paiement invalide" });
   }
   const lead = await prisma.lead.findUnique({ where: { id: req.params.id }, include: { assignedTo: true } });
   if (!lead) return res.status(404).json({ error: "Lead introuvable" });
   if (!lead.email) return res.status(400).json({ error: "Ce client n'a pas d'adresse email" });
 
-  const isDeposit = kind === "deposit";
-  const link = isDeposit ? lead.depositPaymentLink : lead.balancePaymentLink;
-  const amount = isDeposit ? lead.depositAmount : lead.balanceAmount;
+  const p = PAYMENT_KINDS[kind].prefix;
+  const link = lead[`${p}PaymentLink`];
+  const amount = lead[`${p}Amount`];
   if (!link) return res.status(400).json({ error: "Générez d'abord le lien de paiement" });
   if (!isGmailSendConfigured()) {
     return res.status(503).json({ error: "Envoi Gmail non configuré — email non envoyé" });

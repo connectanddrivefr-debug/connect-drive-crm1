@@ -56,6 +56,7 @@ export const api = {
   // Liens de paiement Revolut (acompte / solde) — voir routes/leads.js.
   createDepositLink: (id, amount) => request(`/leads/${id}/payments/deposit`, { method: "POST", body: { amount } }),
   createBalanceLink: (id, amount) => request(`/leads/${id}/payments/balance`, { method: "POST", body: { amount } }),
+  createExtraLink: (id, amount, label) => request(`/leads/${id}/payments/extra`, { method: "POST", body: { amount, label } }),
   sendPaymentLinkEmail: (id, kind) => request(`/leads/${id}/payments/${kind}/send-email`, { method: "POST" }),
 
   createQuote: (data) => request("/quotes", { method: "POST", body: data }),

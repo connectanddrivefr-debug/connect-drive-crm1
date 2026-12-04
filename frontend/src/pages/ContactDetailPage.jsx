@@ -127,6 +127,8 @@ export default function ContactDetailPage() {
   const [showOnHold, setShowOnHold] = useState(false);
   const [depositAmountInput, setDepositAmountInput] = useState("");
   const [balanceAmountInput, setBalanceAmountInput] = useState("");
+  const [extraAmountInput, setExtraAmountInput] = useState("");
+  const [extraLabelInput, setExtraLabelInput] = useState("");
   const [paymentLoading, setPaymentLoading] = useState(null); // "deposit" | "balance" | null
   const [technicians, setTechnicians] = useState([]);
   const [techSaving, setTechSaving] = useState(false);
@@ -383,19 +385,27 @@ export default function ContactDetailPage() {
   // solde et copie automatiquement le lien dans le presse-papiers pour que
   // l'utilisateur puisse l'envoyer directement au client.
   async function generatePaymentLink(kind) {
-    const amount = kind === "deposit" ? depositAmountInput : balanceAmountInput;
+    const amount = kind === "deposit" ? depositAmountInput : kind === "extra" ? extraAmountInput : balanceAmountInput;
     if (!amount || Number(amount) <= 0) return;
+    if (kind === "extra" && !extraLabelInput.trim()) {
+      alert("Précisez la nature de la prestation (ex. mise à la terre).");
+      return;
+    }
     setPaymentLoading(kind);
     try {
       const updated = kind === "deposit"
         ? await api.createDepositLink(id, parseFloat(amount))
+        : kind === "extra"
+        ? await api.createExtraLink(id, parseFloat(amount), extraLabelInput.trim())
         : await api.createBalanceLink(id, parseFloat(amount));
       // La réponse de cette route n'inclut pas toutes les relations (quotes,
       // statusHistory, etc.) utilisées ailleurs sur la page — on recharge le
       // lead complet plutôt que d'écraser l'état avec un objet partiel.
       await load();
-      if (kind === "deposit") setDepositAmountInput(""); else setBalanceAmountInput("");
-      const link = kind === "deposit" ? updated.depositPaymentLink : updated.balancePaymentLink;
+      if (kind === "deposit") setDepositAmountInput("");
+      else if (kind === "extra") { setExtraAmountInput(""); setExtraLabelInput(""); }
+      else setBalanceAmountInput("");
+      const link = updated[`${kind}PaymentLink`];
       if (link && navigator.clipboard) {
         navigator.clipboard.writeText(link).catch(() => {});
       }
@@ -409,8 +419,8 @@ export default function ContactDetailPage() {
   // Envoie au client, par email, le lien de paiement déjà généré (acompte ou
   // solde), depuis connectanddrivefr@gmail.com.
   async function sendPaymentEmail(kind) {
-    const amount = kind === "deposit" ? lead.depositAmount : lead.balanceAmount;
-    const label = kind === "deposit" ? "d'acompte" : "du solde";
+    const amount = lead[`${kind}Amount`];
+    const label = kind === "deposit" ? "d'acompte" : kind === "extra" ? `« ${lead.extraLabel || "prestation complémentaire"} »` : "du solde";
     const montant = amount != null ? ` de ${Number(amount).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €` : "";
     if (!lead.email) { alert("Ce client n'a pas d'adresse email."); return; }
     if (!window.confirm(`Envoyer le lien de paiement ${label}${montant} à ${lead.email} ?`)) return;
@@ -984,6 +994,66 @@ export default function ContactDetailPage() {
                 onClick={() => generatePaymentLink("balance")}
               >
                 {lead.balancePaymentLink ? "Régénérer le lien" : "Générer le lien"}
+              </button>
+            </div>
+          </div>
+
+          <div className="payment-row">
+            <div className="payment-row-header">
+              <span>Prestation complémentaire{lead.extraLabel ? ` — ${lead.extraLabel}` : ""}</span>
+              <span className={`badge badge-payment-${(lead.extraStatus || "NON_ENVOYE").toLowerCase()}`}>
+                {lead.extraStatus === "PAYE" ? "Payé" : lead.extraStatus === "ENVOYE" ? "Envoyé" : "Non envoyé"}
+              </span>
+            </div>
+            {lead.extraAmount != null && (
+              <div className="payment-row-meta">
+                {Number(lead.extraAmount).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+                {lead.extraSentAt && ` — envoyé le ${new Date(lead.extraSentAt).toLocaleDateString("fr-FR")}`}
+                {lead.extraSentBy && ` par ${lead.extraSentBy.firstName}`}
+                {lead.extraPaidAt && ` — payé le ${new Date(lead.extraPaidAt).toLocaleDateString("fr-FR")}`}
+              </div>
+            )}
+            {lead.extraPaymentLink && (
+              <div className="payment-row-link">
+                <a href={lead.extraPaymentLink} target="_blank" rel="noreferrer">{lead.extraPaymentLink}</a>
+                <button type="button" className="btn-ghost" onClick={() => copyLink(lead.extraPaymentLink)}>Copier</button>
+                {lead.extraStatus !== "PAYE" && (
+                  <button
+                    type="button" className="btn-primary"
+                    disabled={paymentLoading === "extra-email"}
+                    onClick={() => sendPaymentEmail("extra")}
+                  >
+                    {paymentLoading === "extra-email" ? "Envoi…" : "Envoyer par email"}
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="inline-form">
+              <input
+                type="text" list="extra-nature-options" placeholder="Nature (ex. mise à la terre)"
+                value={extraLabelInput}
+                onChange={(e) => setExtraLabelInput(e.target.value)}
+              />
+              <datalist id="extra-nature-options">
+                <option value="Mise à la terre" />
+                <option value="Changement de tableau électrique" />
+                <option value="Ajout de protection différentielle" />
+                <option value="Passage de câble supplémentaire" />
+                <option value="Augmentation de puissance / mise aux normes" />
+              </datalist>
+            </div>
+            <div className="inline-form">
+              <input
+                type="number" step="0.01" placeholder="Montant prestation €"
+                value={extraAmountInput}
+                onChange={(e) => setExtraAmountInput(e.target.value)}
+              />
+              <button
+                type="button" className="btn-primary"
+                disabled={paymentLoading === "extra"}
+                onClick={() => generatePaymentLink("extra")}
+              >
+                {lead.extraPaymentLink ? "Régénérer le lien" : "Générer le lien"}
               </button>
             </div>
           </div>

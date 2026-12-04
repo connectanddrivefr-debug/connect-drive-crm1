@@ -449,6 +449,8 @@ function escapeHtml(str) {
 
 function buildPaymentLinkEmail(kind, lead, assignedUser, amount, link) {
   const isDeposit = kind === "deposit";
+  const isExtra = kind === "extra";
+  const nature = escapeHtml(lead.extraLabel || "prestation complémentaire");
   const montant = formatAmount(amount);
   const civilite = lead.lastName
     ? `${escapeHtml(lead.firstName || "")} ${escapeHtml(lead.lastName)}`.trim()
@@ -460,17 +462,22 @@ function buildPaymentLinkEmail(kind, lead, assignedUser, amount, link) {
   const signataire = "L'équipe Connect &amp; Drive";
   const safeLink = escapeHtml(link);
 
-  const subject = isDeposit
+  const subject = isExtra
+    ? `Votre lien de paiement – ${lead.extraLabel || "Prestation complémentaire"}${montant ? ` – ${montant} €` : ""} – Connect & Drive`
+    : isDeposit
     ? `Votre lien de paiement d'acompte${montant ? ` – ${montant} €` : ""} – Connect & Drive`
     : `Votre lien de paiement du solde${montant ? ` – ${montant} €` : ""} – Connect & Drive`;
 
-  const intro = isDeposit
+  const intro = isExtra
+    ? `<p>Suite à l'installation de votre borne de recharge, voici le règlement de la prestation complémentaire suivante : <b>${nature}</b>.</p>
+       <p>Le règlement de cette prestation${montant ? ` (<b>${montant} €</b>)` : ""} est en attente. Votre lien de paiement sécurisé est disponible ci-dessous :</p>`
+    : isDeposit
     ? `<p>Merci pour votre confiance ! Pour confirmer votre rendez-vous d'installation, il vous reste à régler votre acompte${montant ? ` de <b>${montant} €</b>` : ""}.</p>
        <p>Votre lien de paiement sécurisé est disponible ci-dessous :</p>`
     : `<p>Votre installation de borne de recharge a bien été finalisée.</p>
        <p>Le règlement du solde de votre installation${montant ? ` (<b>${montant} €</b>)` : ""} est en attente. Votre lien de paiement sécurisé est disponible ci-dessous :</p>`;
 
-  const buttonLabel = isDeposit ? "Régler mon acompte" : "Régler mon solde";
+  const buttonLabel = isExtra ? "Régler la prestation" : isDeposit ? "Régler mon acompte" : "Régler mon solde";
   const outro = isDeposit
     ? `<p>Le solde sera à régler le jour de l'installation, après mise en service.</p>`
     : `<p>Si vous avez déjà effectué le règlement, merci de ne pas tenir compte de ce message.</p>`;
