@@ -407,7 +407,7 @@ export default function ContactDetailPage() {
   }
 
   // Envoie au client, par email, le lien de paiement déjà généré (acompte ou
-  // solde), depuis l'adresse du commercial assigné.
+  // solde), depuis connectanddrivefr@gmail.com.
   async function sendPaymentEmail(kind) {
     const amount = kind === "deposit" ? lead.depositAmount : lead.balanceAmount;
     const label = kind === "deposit" ? "d'acompte" : "du solde";

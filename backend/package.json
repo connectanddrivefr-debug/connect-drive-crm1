@@ -26,6 +26,7 @@
     "googleapis": "^140.0.1",
     "jsonwebtoken": "^9.0.2",
     "node-cron": "^3.0.3",
+    "nodemailer": "^6.10.1",
     "prisma": "^5.19.1",
     "sharp": "^0.33.5",
     "sib-api-v3-sdk": "^8.5.0",

@@ -442,7 +442,7 @@ async function sendInstallationReminderInternal(lead, assignedUser) {
 // Même structure que le mail « Votre lien de paiement est toujours disponible »
 // (bandeau Connect & Drive, bouton vert, lien en clair, pied de page gris).
 // Le lien Revolut est inséré tel quel (pas de redirection) pour éviter tout
-// souci au clic. Expéditeur = commercial assigné (ex: Angélique) s'il y en a un.
+// souci au clic. Envoyé depuis connectanddrivefr@gmail.com (voir gmailSend.js).
 function escapeHtml(str) {
   return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -453,9 +453,11 @@ function buildPaymentLinkEmail(kind, lead, assignedUser, amount, link) {
   const civilite = lead.lastName
     ? `${escapeHtml(lead.firstName || "")} ${escapeHtml(lead.lastName)}`.trim()
     : escapeHtml(lead.firstName || "");
-  const phone = (assignedUser && PHONE_BY_EMAIL[assignedUser.email]) || PHONE_BY_EMAIL["connectanddrivefr@gmail.com"];
-  const contactEmail = assignedUser?.email || "contact@connectanddrive.fr";
-  const signataire = assignedUser ? `${escapeHtml(assignedUser.firstName)} – Connect &amp; Drive` : "L'équipe Connect &amp; Drive";
+  // Les liens de paiement partent toujours de connectanddrivefr@gmail.com :
+  // signature « équipe » + numéro fixe, quel que soit le commercial.
+  const phone = PHONE_BY_EMAIL["connectanddrivefr@gmail.com"];
+  const contactEmail = "contact@connectanddrive.fr";
+  const signataire = "L'équipe Connect &amp; Drive";
   const safeLink = escapeHtml(link);
 
   const subject = isDeposit
@@ -482,7 +484,7 @@ function buildPaymentLinkEmail(kind, lead, assignedUser, amount, link) {
     <p style="text-align:center;margin:24px 0"><a href="${safeLink}" style="background:#1db954;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block">${buttonLabel}</a></p>
     <p style="font-size:12px;color:#666">Si le bouton ne fonctionne pas, copiez ce lien : ${safeLink}</p>
     ${outro}
-    <p>Pour toute question, je reste à votre disposition au ${phone} ou en répondant simplement à cet email.</p>
+    <p>Pour toute question, notre équipe reste à votre disposition au ${phone} ou en répondant simplement à cet email.</p>
     <p>${isDeposit ? "À très bientôt pour votre installation ! ⚡" : "Merci pour votre confiance et bonne recharge ! ⚡"}</p>
     <p>${signataire}</p>
   </div>
@@ -492,20 +494,29 @@ function buildPaymentLinkEmail(kind, lead, assignedUser, amount, link) {
   return { subject, html };
 }
 
+// Envoi depuis connectanddrivefr@gmail.com (API Gmail, sans suivi des clics),
+// quel que soit l'utilisateur qui déclenche l'envoi. Le commercial assigné est
+// mis en copie pour garder la trace. Journalisé dans EmailLog comme les autres.
 async function sendPaymentLinkEmail(kind, lead, assignedUser = null, amount = null, link) {
+  const { sendGmail, GMAIL_SENDER_EMAIL } = require("./gmailSend");
   if (!lead.email) throw new Error("Le client n'a pas d'adresse email");
   if (!link) throw new Error("Aucun lien de paiement à envoyer");
   const { subject, html } = buildPaymentLinkEmail(kind, lead, assignedUser, amount, link);
-  return sendEmail({
-    to: lead.email,
-    subject,
-    htmlContent: html,
-    leadId: lead.id,
-    type: "LIEN_PAIEMENT",
-    senderName: assignedUser ? `${assignedUser.firstName} - Connect & Drive` : undefined,
-    senderEmail: assignedUser?.email,
-    replyTo: assignedUser?.email,
-  });
+  const cc = assignedUser?.email && assignedUser.email.toLowerCase() !== GMAIL_SENDER_EMAIL.toLowerCase()
+    ? [assignedUser.email]
+    : [];
+  try {
+    const result = await sendGmail({ to: lead.email, cc, subject, html });
+    await prisma.emailLog.create({
+      data: { leadId: lead.id, type: "LIEN_PAIEMENT", recipient: lead.email, subject, brevoMessageId: result.messageId, success: true },
+    });
+    return result;
+  } catch (err) {
+    await prisma.emailLog.create({
+      data: { leadId: lead.id, type: "LIEN_PAIEMENT", recipient: lead.email, subject, success: false, errorMsg: err.message },
+    }).catch(() => {});
+    throw err;
+  }
 }
 
 module.exports = {

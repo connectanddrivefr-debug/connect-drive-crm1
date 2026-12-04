@@ -8,6 +8,7 @@ const {
 } = require("../integrations/brevo");
 const { sendMetaConversionEvent } = require("../integrations/metaConversions");
 const { createPaymentOrder } = require("../integrations/revolut");
+const { isGmailSendConfigured } = require("../integrations/gmailSend");
 const { ensureRoomForLead } = require("../integrations/kraaft");
 const { findChargerBySerial } = require("../lib/chargerLookup");
 
@@ -668,8 +669,9 @@ router.post("/:id/payments/balance", async (req, res) => {
 });
 
 // POST /api/leads/:id/payments/:kind/send-email — envoie au client le lien
-// de paiement déjà généré (acompte ou solde), depuis l'adresse du commercial
-// assigné (ex: Angélique), avec la mise en page « lien de paiement ».
+// de paiement déjà généré (acompte ou solde), toujours depuis
+// connectanddrivefr@gmail.com (pas Brevo : lien Revolut sans redirection),
+// commercial assigné en copie.
 router.post("/:id/payments/:kind/send-email", async (req, res) => {
   const { kind } = req.params;
   if (kind !== "deposit" && kind !== "balance") {
@@ -683,8 +685,8 @@ router.post("/:id/payments/:kind/send-email", async (req, res) => {
   const link = isDeposit ? lead.depositPaymentLink : lead.balancePaymentLink;
   const amount = isDeposit ? lead.depositAmount : lead.balanceAmount;
   if (!link) return res.status(400).json({ error: "Générez d'abord le lien de paiement" });
-  if (!process.env.BREVO_API_KEY) {
-    return res.status(503).json({ error: "BREVO_API_KEY manquant — email non envoyé" });
+  if (!isGmailSendConfigured()) {
+    return res.status(503).json({ error: "Envoi Gmail non configuré — email non envoyé" });
   }
 
   try {
